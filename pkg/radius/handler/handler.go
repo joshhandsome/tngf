@@ -345,7 +345,26 @@ func HandleRadiusAccessRequest(udpConn *net.UDPConn, tngfAddr, ueAddr *net.UDPAd
 			ue.UserName = userName
 
 			// Send Initial UE Message
-			ngap_message.SendInitialUEMessage(selectedAMF, ue, nasPDU)
+			if sent, cause := ngap_message.SendInitialUEMessage(selectedAMF, ue, nasPDU); !sent {
+				// The AMF never received the Initial UE Message, so this UE
+				// must not be treated as attached to the AMF. Roll back the
+				// UE context committed above; otherwise the next RADIUS
+				// message for this session would take the else branch and
+				// send an Uplink NAS Transport for a UE the AMF knows
+				// nothing about. Keep the RADIUS session itself (in
+				// EAP5GNAS state, with ThisUE == nil) so a retransmitted
+				// NAS message retries the Initial UE Message from scratch.
+				radiusLog.Errorf("Send Initial UE Message failed: %s", cause)
+				session.ThisUE = nil
+				ue.AMF = nil
+				ue.RadiusSession = nil
+				// Do not call ue.Remove() here: at this stage the UE has
+				// no IKE SA, inner IP or PDU sessions yet, and Remove()
+				// dereferences those fields. Only release the RanUeNgapId
+				// allocated by NewTngfUe().
+				tngfSelf.DeleteTngfUe(ue.RanUeNgapId)
+				return
+			}
 		} else {
 			session.Auth = message.Auth
 			session.PktId = message.PktID
