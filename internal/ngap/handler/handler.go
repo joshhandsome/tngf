@@ -1057,6 +1057,15 @@ func HandleUEContextModificationRequest(amf *context.TNGFAMF, message *ngapMessa
 }
 
 func HandleUEContextReleaseCommand(amf *context.TNGFAMF, message *ngapMessage.UEContextReleaseCommand) {
+	handleUEContextReleaseCommand(context.TNGFSelf(), amf, message, releaseUEContext)
+}
+
+func handleUEContextReleaseCommand(
+	tngfSelf *context.TNGFContext,
+	amf *context.TNGFAMF,
+	message *ngapMessage.UEContextReleaseCommand,
+	release func(*context.TNGFAMF, *context.TNGFUe) bool,
+) {
 	ngapLog.Infoln("[TNGF] Handle UE Context Release Command")
 
 	if amf == nil {
@@ -1071,7 +1080,6 @@ func HandleUEContextReleaseCommand(amf *context.TNGFAMF, message *ngapMessage.UE
 	defer ngap_metrics.IncrMetricsRcvMsg(ngap_metrics.UE_CONTEXT_RELEASE_COMMAND, &metricStatusOk, cause)
 
 	var tngfUe *context.TNGFUe
-	tngfSelf := context.TNGFSelf()
 
 	if message == nil {
 		ngapLog.Error("NGAP Message is nil")
@@ -1139,10 +1147,19 @@ func HandleUEContextReleaseCommand(amf *context.TNGFAMF, message *ngapMessage.UE
 		return
 	}
 
+	if tngfUe.AMF != amf {
+		ngapLog.Warn("UE Context Release Command from non-owning AMF")
+		return
+	}
+
 	if cause != nil {
 		printAndGetCause(cause)
 	}
 
+	metricStatusOk = release(amf, tngfUe)
+}
+
+func releaseUEContext(amf *context.TNGFAMF, tngfUe *context.TNGFUe) bool {
 	// Send IKE DELETE request and wait briefly for the peer response before reporting NGAP release complete.
 	messageID := ike_handler.SendIKESADeletion(tngfUe.TNGFIKESecurityAssociation)
 	if messageID == 0 {
@@ -1151,8 +1168,7 @@ func HandleUEContextReleaseCommand(amf *context.TNGFAMF, message *ngapMessage.UE
 		if err := releaseTngfUeAndIkeSa(tngfUe); err != nil {
 			ngapLog.Errorf("Error while releasing UE resources on fallback: %+v", err)
 		}
-		metricStatusOk = true
-		return
+		return true
 	}
 
 	doneChan := make(chan bool, 1)
@@ -1174,10 +1190,10 @@ func HandleUEContextReleaseCommand(amf *context.TNGFAMF, message *ngapMessage.UE
 
 	if err := releaseTngfUeAndIkeSa(tngfUe); err != nil {
 		ngapLog.Errorf("Error while releasing UE resources: %+v", err)
-		return
+		return false
 	}
 
-	metricStatusOk = true
+	return true
 }
 
 func releaseTngfUeAndIkeSa(ue *context.TNGFUe) error {
